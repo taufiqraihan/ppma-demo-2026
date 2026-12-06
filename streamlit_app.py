@@ -1,5 +1,7 @@
 """PPMA public presentation using only the checked-in synthetic aggregates."""
 import json
+from html import escape
+from math import cos, radians
 from pathlib import Path
 
 import streamlit as st
@@ -34,6 +36,17 @@ st.html("""
 .ppma-kpi dd {margin:.25rem 0 0;font-size:clamp(21px,2.35vw,34px);font-weight:750;font-variant-numeric:tabular-nums;letter-spacing:-.035em}
 [data-testid="stMain"] [data-testid="stVerticalBlockBorderWrapper"] {background:#fff;border-color:var(--ppma-line);border-radius:12px}
 [data-testid="stMain"] h2 {color:var(--ppma-ink);font-size:20px}
+.ppma-map-grid {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(245px,1fr);gap:16px}
+.ppma-map-grid figure {margin:0}
+.ppma-map-canvas {background:radial-gradient(#718a8645 1px,transparent 1px) #e5ebe6;background-size:15px 15px;border:1px solid var(--ppma-line);border-radius:8px;overflow:hidden}
+.ppma-map-canvas svg {display:block;width:100%;height:auto}
+.ppma-map-canvas path:hover {stroke-width:2;stroke:#172a30}
+.ppma-map-key {display:flex;align-items:center;flex-wrap:wrap;gap:.3rem;margin:.55rem 0;font-size:12px;color:#47585e}
+.ppma-map-key i {width:18px;height:10px;border:1px solid #617d72;border-radius:2px}
+.ppma-map-source {font-size:11px;color:#47585e}
+.ppma-rank {list-style:none;padding:0;margin:.5rem 0 0}
+.ppma-rank li {display:flex;justify-content:space-between;gap:.5rem;border-bottom:1px solid var(--ppma-line);padding:.45rem 0;font-size:13px}
+@media (max-width:800px) {.ppma-map-grid {grid-template-columns:minmax(0,1fr)}}
 .ppma-table {overflow:auto;max-width:100%}
 .ppma-table table {width:100%;border-collapse:collapse;font-size:13px;color:var(--ppma-ink)}
 .ppma-table th,.ppma-table td {white-space:nowrap;text-align:right;padding:.55rem .7rem;border-bottom:1px solid var(--ppma-line)}
@@ -84,6 +97,95 @@ def panel(anchor, title, note, items):
     st.html(f'<section class="ppma-panel" id="{anchor}" aria-labelledby="{anchor}-title">'
             f'<h2 id="{anchor}-title">{title}</h2><p>{note}</p><dl class="ppma-grid">{cards}</dl></section>')
 
+@st.cache_data
+def district_shapes():
+    boundaries = json.loads(Path(__file__).with_name("pringsewu.geojson").read_text(encoding="utf-8"))
+    districts = {}
+    for feature in boundaries["features"]:
+        geometry = feature["geometry"]
+        parts = geometry["coordinates"]
+        districts[feature["properties"]["district"]] = parts if geometry["type"] == "Polygon" else [
+            ring for polygon in parts for ring in polygon
+        ]
+
+    points = [point for rings in districts.values() for ring in rings for point in ring]
+    west, east = min(p[0] for p in points), max(p[0] for p in points)
+    south, north = min(p[1] for p in points), max(p[1] for p in points)
+    scale, aspect = 252 / (north - south), cos(radians((north + south) / 2))
+    shapes = {}
+    for district, rings in districts.items():
+        paths, centers = [], []
+        for ring in rings:
+            points = [(292 + (x - (west + east) / 2) * scale * aspect, 12 + (north - y) * scale)
+                      for x, y in ring]
+            paths.append("M" + "L".join(f"{x:.1f},{y:.1f}" for x, y in points) + "Z")
+            pairs = [(a, b, c, d, a*d - c*b) for (a,b), (c,d) in zip(points, points[1:])]
+            area = sum(cross for _,_,_,_,cross in pairs)
+            if area:
+                centers.append((abs(area), sum((a+c)*cross for a,_,c,_,cross in pairs)/(3*area),
+                                sum((b+d)*cross for _,b,_,d,cross in pairs)/(3*area)))
+        _, x, y = max(centers)
+        shapes[district] = "".join(paths), x, y
+    return shapes
+
+
+def synthetic_district_counts(records, districts):
+    """Allocate synthetic period totals to nine reporting districts deterministically."""
+    counts = dict.fromkeys(districts, 0)
+    for row in records:
+        month, half = map(int, row["period"].split("-")[1:])
+        weights = [3 + (index * 7 + month * (index + 2) + half * 5) % 13
+                   for index in range(len(districts))]
+        total = row["observations"]
+        denominator = sum(weights)
+        quotients = [divmod(total * weight, denominator) for weight in weights]
+        remaining = total - sum(base for base, _ in quotients)
+        winners = set(sorted(range(len(districts)), key=lambda index: -quotients[index][1])[:remaining])
+        for index, name in enumerate(districts):
+            counts[name] += quotients[index][0] + (index in winners)
+    return counts
+
+
+def district_panel(records):
+    shapes = district_shapes()
+    counts = synthetic_district_counts(records, list(shapes))
+    palette = ("#d4e9da", "#abd3bf", "#80bbaa", "#4b9a8a", "#16695f")
+    low, high = min(counts.values()), max(counts.values())
+    paths, callouts = [], []
+    for name, (path, _, _) in shapes.items():
+        value = counts[name]
+        shade = palette[min(4, 5 * (value-low) // max(1, high-low))]
+        label = escape(f"{name} · {formatted(value)} observasi sintetis")
+        paths.append(f'<path d="{path}" fill="{shade}" fill-rule="evenodd" stroke="#375d56" '
+                     f'stroke-width=".8"><title>{label}</title></path>')
+    for left in (True, False):
+        side = sorted([(name,x,y) for name,(_,x,y) in shapes.items() if (x<292)==left], key=lambda p:p[2])
+        for index, (name, x, y) in enumerate(side):
+            row = 32 + 210 * (index + .5) / len(side)
+            tx, elbow, anchor = (131,164,"end") if left else (455,422,"start")
+            edge = 136 if left else 450
+            callouts.append(f'<g pointer-events="none"><path d="M{x:.1f} {y:.1f} L{elbow} {row:.1f} H{edge}" '
+                            f'fill="none" stroke="#47585e" stroke-width=".8"/><circle cx="{x:.1f}" cy="{y:.1f}" r="2" fill="#254942"/>'
+                            f'<text x="{tx}" y="{row-2:.1f}" text-anchor="{anchor}" fill="#172a30" font-weight="650">{escape(name)}</text>'
+                            f'<text x="{tx}" y="{row+12:.1f}" text-anchor="{anchor}" fill="#47585e">{formatted(counts[name])}</text></g>')
+    ranks = "".join(f'<li data-observations="{value}"><span>{escape(name)}</span><strong>{formatted(value)}</strong></li>'
+                    for name,value in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    legend = "".join(f'<i style="background:{shade}" aria-hidden="true"></i>' for shade in palette)
+    st.html(f'<div class="ppma-map-grid" id="peta-kecamatan">'
+            f'<section class="ppma-panel" aria-labelledby="map-title"><h2 id="map-title">Peta kecamatan pelapor</h2>'
+            f'<p>Sebaran observasi sumber sintetis · termasuk karantina</p>'
+            f'<figure><div class="ppma-map-canvas"><svg viewBox="0 0 585 280" role="img" '
+            f'aria-label="Peta sembilan kecamatan Kabupaten Pringsewu" font-size="12">'
+            f'{"".join(paths)}{"".join(callouts)}</svg></div>'
+            f'<div class="ppma-map-key" aria-label="Skala observasi sintetis">{formatted(low)} {legend} {formatted(high)}</div>'
+            f'<figcaption class="ppma-map-source">Batas 2020: BPS / OCHA ROAP '
+            f'<a href="https://data.humdata.org/dataset/cod-ab-idn">Indonesia COD-AB v01</a>, '
+            f'<a href="https://creativecommons.org/licenses/by/3.0/igo/">CC BY 3.0 IGO</a>. '
+            f'Subset Pringsewu diproyeksikan untuk tampilan.</figcaption></figure></section>'
+            f'<section class="ppma-panel" aria-labelledby="rank-title"><h2 id="rank-title">Peringkat kecamatan</h2>'
+            f'<p>Observasi sumber · distribusi sintetis</p><ol class="ppma-rank">{ranks}</ol></section></div>')
+
+
 rows = snapshot["periods"]
 monthly = {
     month: summarize([row for row in rows if int(row["period"][5:7]) == index])
@@ -95,6 +197,7 @@ with st.sidebar:
     <p class="ppma-rail-label">Kabupaten Pringsewu</p>
     <nav class="ppma-nav" aria-label="Bagian laporan">
       <a href="#ringkasan">Ringkasan mobilitas</a>
+      <a href="#peta-kecamatan">Peta kecamatan</a>
       <a href="#tren-observasi-sumber">Tren observasi</a>
       <a href="#kejadian-tervalidasi">Kejadian tervalidasi</a>
       <a href="#histori-laporan-bulanan">Histori laporan</a>
@@ -109,12 +212,17 @@ st.html("""
 </section>
 """)
 choice = st.selectbox("Cakupan laporan", (all_months, *months))
-selected = summarize(rows) if choice == all_months else monthly[choice]
+selected_rows = rows if choice == all_months else [
+    row for row in rows if int(row["period"][5:7]) == months.index(choice) + 1
+]
+selected = summarize(selected_rows)
 
 panel("laporan-sumber", "Analitik laporan sumber",
       f"Cakupan {choice}" if choice == all_months else f"Cakupan {choice} 2026",
       [(labels[key], formatted(selected[key])) for key in source] +
       [("Bulan dengan laporan", str(len(monthly)) if choice == all_months else "1")])
+
+district_panel(selected_rows)
 
 with st.container(border=True):
     st.subheader("Tren observasi sumber", anchor="tren-observasi-sumber")
