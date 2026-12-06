@@ -1,5 +1,6 @@
 """PPMA public presentation using only the checked-in synthetic aggregates."""
 import json
+from base64 import b64encode
 from html import escape
 from math import cos, radians
 from pathlib import Path
@@ -39,8 +40,7 @@ st.html("""
 .ppma-map-grid {display:grid;grid-template-columns:minmax(0,1.55fr) minmax(245px,1fr);gap:16px}
 .ppma-map-grid figure {margin:0}
 .ppma-map-canvas {background:radial-gradient(#718a8645 1px,transparent 1px) #e5ebe6;background-size:15px 15px;border:1px solid var(--ppma-line);border-radius:8px;overflow:hidden}
-.ppma-map-canvas svg {display:block;width:100%;height:auto}
-.ppma-map-canvas path:hover {stroke-width:2;stroke:#172a30}
+.ppma-map-canvas img {display:block;width:100%;height:auto}
 .ppma-map-key {display:flex;align-items:center;flex-wrap:wrap;gap:.3rem;margin:.55rem 0;font-size:12px;color:#47585e}
 .ppma-map-key i {width:18px;height:10px;border:1px solid #617d72;border-radius:2px}
 .ppma-map-source {font-size:11px;color:#47585e}
@@ -171,12 +171,14 @@ def district_panel(records):
     ranks = "".join(f'<li data-observations="{value}"><span>{escape(name)}</span><strong>{formatted(value)}</strong></li>'
                     for name,value in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
     legend = "".join(f'<i style="background:{shade}" aria-hidden="true"></i>' for shade in palette)
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 585 280" font-size="12" '
+           'font-family="system-ui,sans-serif">' + "".join(paths) + "".join(callouts) + "</svg>")
+    image = b64encode(svg.encode("utf-8")).decode("ascii")
     st.html(f'<div class="ppma-map-grid" id="peta-kecamatan">'
             f'<section class="ppma-panel" aria-labelledby="map-title"><h2 id="map-title">Peta kecamatan pelapor</h2>'
             f'<p>Sebaran observasi sumber sintetis · termasuk karantina</p>'
-            f'<figure><div class="ppma-map-canvas"><svg viewBox="0 0 585 280" role="img" '
-            f'aria-label="Peta sembilan kecamatan Kabupaten Pringsewu" font-size="12">'
-            f'{"".join(paths)}{"".join(callouts)}</svg></div>'
+            f'<figure><div class="ppma-map-canvas"><img src="data:image/svg+xml;base64,{image}" '
+            f'alt="Peta sembilan kecamatan Kabupaten Pringsewu"></div>'
             f'<div class="ppma-map-key" aria-label="Skala observasi sintetis">{formatted(low)} {legend} {formatted(high)}</div>'
             f'<figcaption class="ppma-map-source">Batas 2020: BPS / OCHA ROAP '
             f'<a href="https://data.humdata.org/dataset/cod-ab-idn">Indonesia COD-AB v01</a>, '
