@@ -80,7 +80,8 @@ def main():
     if not isinstance(request, dict):
         return
     batch_id, paths = request.get("id"), request.get("paths")
-    if type(batch_id) is not int or (previous and previous["id"] == batch_id):
+    if (not isinstance(batch_id, str) or not re.fullmatch(r"[0-9a-f-]{36}", batch_id)
+            or (previous and previous["id"] == batch_id)):
         return
     if not isinstance(paths, list) or not 1 <= len(paths) <= 12:
         return
